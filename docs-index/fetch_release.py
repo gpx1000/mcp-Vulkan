@@ -2,7 +2,11 @@
 """Download the published Vulkan docs index for the box (or anyone else)
 to query.
 
-Usage: python3 fetch_release.py <owner/repo> [--tag vulkan-docs-index-latest]
+Usage: python3 fetch_release.py <owner/repo> [--tag <release-tag>] [--asset <db-name>]
+
+  The tag/asset default to the active corpus (DOCS_CORPUS=vulkan|openxr; see
+  config.py): vulkan-docs-index-latest / vulkan-docs-index.db, or
+  openxr-docs-index-latest / openxr-docs-index.db.
 
   e.g. python3 fetch_release.py KhronosGroup/Vulkan-Site
 
@@ -24,14 +28,14 @@ import tempfile
 import urllib.error
 import urllib.request
 
-from config import DB_PATH
+from config import DB_NAME, DB_PATH, RELEASE_TAG
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo", help="owner/repo the release lives on, e.g. KhronosGroup/Vulkan-Site")
-    parser.add_argument("--tag", default="vulkan-docs-index-latest")
-    parser.add_argument("--asset", default="vulkan-docs-index.db")
+    parser.add_argument("--tag", default=RELEASE_TAG)
+    parser.add_argument("--asset", default=DB_NAME)
     args = parser.parse_args()
 
     url = f"https://github.com/{args.repo}/releases/download/{args.tag}/{args.asset}"

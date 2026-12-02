@@ -13,6 +13,8 @@ import sqlite3
 from contextlib import contextmanager
 from typing import Iterator
 
+from config import EXTENSION_PREFIX
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
@@ -453,9 +455,9 @@ def list_extensions(conn: sqlite3.Connection, vendor: str | None = None, promote
     params: list = []
     if vendor:
         conditions.append("name LIKE ?")
-        params.append(f"VK_{vendor}_%")
+        params.append(f"{EXTENSION_PREFIX}{vendor}_%")
     if promoted_only:
-        conditions.append("deprecation IS NOT NULL")
+        conditions.append("(deprecation IS NOT NULL OR superseded_status IS NOT NULL)")
     if conditions:
         sql += " WHERE " + " AND ".join(conditions)
     sql += " ORDER BY name LIMIT ?"

@@ -36,7 +36,7 @@ from mcp.server.mcpserver import MCPServer
 
 import gpuinfo_client
 import store
-from config import DB_PATH
+from config import CORPUS, DB_PATH, SERVER_NAME
 from profile_builder import build_profile_from_reports as _build_profile_from_reports
 
 # Candidate patterns for explain()'s auto-detection over arbitrary text
@@ -48,25 +48,51 @@ _EXTENSION_RE = re.compile(r"\bVK_[A-Z][A-Z0-9]*(?:_[A-Za-z0-9]+)+\b")
 _TYPE_RE = re.compile(r"\bVk[A-Z][A-Za-z0-9]*\b")
 _OPCODE_RE = re.compile(r"\bOp[A-Z][A-Za-z0-9]*\b")
 
-server = MCPServer(
-    name="vulkan-docs",
-    instructions=(
-        "Query the full Vulkan documentation corpus built from "
-        "docs.vulkan.org: guide, samples, GLSL, tutorial, and the "
-        "Vulkan-Docs man pages (component='refpages'). Prefer search_docs "
-        "for open-ended topic questions, then get_page for the full text "
-        "of a specific result's rel_path. Cite each result's URL, where "
-        "known, rather than the raw Markdown when pointing a user at "
-        "documentation. For a validation-layer error, prefer lookup_vuid "
-        "over search_docs -- it's an exact match, not a text search. For "
-        "extension support questions use extension_info/list_extensions. "
-        "For SPIR-V opcodes/capabilities use spirv_opcode/spirv_capability. "
-        "Got a raw blob of Vulkan debugging output (validation-layer "
-        "stderr, a captured struct dump, a shader log) rather than a "
-        "specific known token? Call explain(text) first -- it auto-detects "
-        "and resolves every VUID/extension/type/opcode in it in one call."
-    ),
+_VULKAN_INSTRUCTIONS = (
+    "Query the full Vulkan documentation corpus built from "
+    "docs.vulkan.org: guide, samples, GLSL, tutorial, and the "
+    "Vulkan-Docs man pages (component='refpages'). Prefer search_docs "
+    "for open-ended topic questions, then get_page for the full text "
+    "of a specific result's rel_path. Cite each result's URL, where "
+    "known, rather than the raw Markdown when pointing a user at "
+    "documentation. For a validation-layer error, prefer lookup_vuid "
+    "over search_docs -- it's an exact match, not a text search. For "
+    "extension support questions use extension_info/list_extensions. "
+    "For SPIR-V opcodes/capabilities use spirv_opcode/spirv_capability. "
+    "Got a raw blob of Vulkan debugging output (validation-layer "
+    "stderr, a captured struct dump, a shader log) rather than a "
+    "specific known token? Call explain(text) first -- it auto-detects "
+    "and resolves every VUID/extension/type/opcode in it in one call."
 )
+
+_OPENXR_INSTRUCTIONS = (
+    "Query the OpenXR specification (component='openxr'), built with "
+    "Antora like docs.vulkan.org. Prefer search_docs for open-ended topic "
+    "questions, then get_page for the full text of a specific result's "
+    "rel_path. Cite each result's URL, where known, rather than the raw "
+    "Markdown when pointing a user at documentation. For a Valid Usage "
+    "ID from a runtime or validation-layer message (e.g. "
+    "VUID-xrCreateSession-instance-parameter), prefer lookup_vuid over "
+    "search_docs -- it's an exact match, not a text search. For extension "
+    "questions (type, number, revision, ratification status, "
+    "dependencies, whether it is deprecated) use "
+    "extension_info/list_extensions. Only the specification is indexed so "
+    "far: no reference pages, guide or samples."
+)
+
+server = MCPServer(
+    name=SERVER_NAME,
+    instructions=_OPENXR_INSTRUCTIONS if CORPUS == "openxr" else _VULKAN_INSTRUCTIONS,
+)
+
+
+def _vulkan_only(func):
+    """Registers a tool on the server only for the Vulkan corpus: these
+    depend on Vulkan-specific data (gpuinfo.org, SPIR-V, VkFormat classes,
+    refpage struct fields) that the OpenXR index doesn't have. For the
+    OpenXR corpus the function stays importable but isn't exposed as a
+    tool."""
+    return server.tool()(func) if CORPUS == "vulkan" else func
 
 
 def _db_path() -> str:
@@ -136,12 +162,13 @@ def lookup_vuid(vuid: str) -> list[dict]:
 
 @server.tool()
 def extension_info(name: str) -> dict | None:
-    """Metadata for one Vulkan extension by its full name, e.g.
-    "VK_KHR_ray_tracing_pipeline": type (device/instance), dependencies,
+    """Metadata for one extension by its full name, e.g.
+    "VK_KHR_ray_tracing_pipeline" (Vulkan corpus) or
+    "XR_KHR_android_create_instance" (OpenXR corpus): type, dependencies,
     ratification status, and -- when present -- what it was promoted to or
-    deprecated/obsoleted by, its interactions with other extensions, and
-    its SPIR-V dependencies. Returns None if not found -- call
-    list_extensions to browse/search by name instead.
+    deprecated/obsoleted by. The Vulkan corpus also has its interactions
+    with other extensions and its SPIR-V dependencies. Returns None if not
+    found -- call list_extensions to browse/search by name instead.
     """
     with store.connect(_db_path()) as conn:
         return store.get_extension(conn, name)
@@ -149,18 +176,21 @@ def extension_info(name: str) -> dict | None:
 
 @server.tool()
 def list_extensions(vendor: str | None = None, promoted_only: bool = False, limit: int = 500) -> list[dict]:
-    """Browse indexed Vulkan extensions. `vendor` filters by the vendor tag
-    in the name (e.g. vendor='KHR', 'EXT', 'ARM', 'NV'). `promoted_only`
-    filters to extensions that have a "Deprecation State" (promoted to
-    another extension or a core version, or deprecated/obsoleted) --
-    useful for checking whether an extension you're targeting has since
-    been superseded. Call extension_info for full details on any result.
+    """Browse indexed extensions (VK_* in the Vulkan corpus, XR_* in the
+    OpenXR corpus). `vendor` filters by the vendor tag in the name (e.g.
+    vendor='KHR', 'EXT', 'META', 'NV'). `promoted_only` filters to
+    extensions that have been superseded: a "Deprecation State" in Vulkan
+    (promoted to another extension or a core version, or
+    deprecated/obsoleted), or listed in the deprecated-extensions appendix
+    in OpenXR -- useful for checking whether an extension you're targeting
+    has since been superseded. Call extension_info for full details on any
+    result.
     """
     with store.connect(_db_path()) as conn:
         return store.list_extensions(conn, vendor=vendor, promoted_only=promoted_only, limit=limit)
 
 
-@server.tool()
+@_vulkan_only
 def modernize_check(names: list[str]) -> list[dict]:
     """Checks a list of Vulkan extension names against the current spec's
     own promotion/deprecation records -- useful before generating or
@@ -179,7 +209,7 @@ def modernize_check(names: list[str]) -> list[dict]:
         return store.modernize_check(conn, names)
 
 
-@server.tool()
+@_vulkan_only
 def resolve_dependencies(name: str) -> dict:
     """Recursively resolves one Vulkan extension's full dependency tree --
     every extension and core version it transitively requires -- instead
@@ -197,7 +227,7 @@ def resolve_dependencies(name: str) -> dict:
         return store.resolve_dependencies(conn, name)
 
 
-@server.tool()
+@_vulkan_only
 def annotate_struct(type_name: str, values: dict) -> list[dict]:
     """Pairs a captured/decoded struct's field->value map with each
     field's spec description, e.g. type_name="VkBufferCreateInfo",
@@ -211,7 +241,7 @@ def annotate_struct(type_name: str, values: dict) -> list[dict]:
         return store.annotate_struct(conn, type_name, values)
 
 
-@server.tool()
+@_vulkan_only
 def get_field(type_name: str, field_name: str) -> dict | None:
     """Description of one struct member or enum value, e.g.
     type_name="VkBufferCreateInfo", field_name="sharingMode" -- or, for an
@@ -226,7 +256,7 @@ def get_field(type_name: str, field_name: str) -> dict | None:
         return store.get_field(conn, type_name, field_name)
 
 
-@server.tool()
+@_vulkan_only
 def list_fields(type_name: str) -> list[dict]:
     """All struct members or enum values indexed for one type (e.g.
     "VkImageCreateInfo" or "VkFormat"), in declaration order, each with its
@@ -238,7 +268,7 @@ def list_fields(type_name: str) -> list[dict]:
         return store.list_fields(conn, type_name)
 
 
-@server.tool()
+@_vulkan_only
 def format_compatibility(format_name: str) -> dict | None:
     """One VkFormat's compatibility class, texel block size/extent, and
     every other format that shares its class (i.e. can alias it via
@@ -255,7 +285,7 @@ def format_compatibility(format_name: str) -> dict | None:
         return store.format_compatibility(conn, format_name)
 
 
-@server.tool()
+@_vulkan_only
 def gpuinfo_report(report_id: int) -> dict:
     """Full capability report for one real, submitted device from
     vulkan.gpuinfo.org (https://vulkan.gpuinfo.org/displayreport.php?id=<report_id>
@@ -270,7 +300,7 @@ def gpuinfo_report(report_id: int) -> dict:
         return {"error": str(e)}
 
 
-@server.tool()
+@_vulkan_only
 def gpuinfo_profile(report_id: int) -> dict:
     """Ready-made Vulkan Profile JSON for one gpuinfo.org report, as
     generated by the database itself. As of this tool being written, this
@@ -286,7 +316,7 @@ def gpuinfo_profile(report_id: int) -> dict:
         return {"error": str(e)}
 
 
-@server.tool()
+@_vulkan_only
 def gpuinfo_driver_coverage(
     kind: str, value: str, extension: str | None = None, platform: str | None = None
 ) -> dict:
@@ -310,7 +340,7 @@ def gpuinfo_driver_coverage(
         return {"error": str(e)}
 
 
-@server.tool()
+@_vulkan_only
 def build_profile_from_reports(
     report_ids: list[int],
     name: str,
@@ -371,7 +401,7 @@ def build_profile_from_reports(
     return profile
 
 
-@server.tool()
+@_vulkan_only
 def spirv_opcode(name_or_number: str) -> list[dict]:
     """Look up a SPIR-V instruction by opname (e.g.
     "OpImageSampleImplicitLod") or numeric opcode. Searches the core
@@ -391,7 +421,7 @@ def spirv_opcode(name_or_number: str) -> list[dict]:
     return results
 
 
-@server.tool()
+@_vulkan_only
 def spirv_capability(name: str) -> dict | None:
     """Metadata for one SPIR-V capability by name (e.g. "RayQueryKHR"):
     its numeric value, minimum core version (if a core capability), the
@@ -403,7 +433,7 @@ def spirv_capability(name: str) -> dict | None:
         return store.spirv_capability(conn, name)
 
 
-@server.tool()
+@_vulkan_only
 def explain(text: str) -> dict:
     """Auto-detects and resolves every VUID, extension name, struct/enum
     type name, and SPIR-V opcode mentioned in an arbitrary blob of text --
@@ -463,6 +493,7 @@ def index_status() -> dict:
         return {
             "built_at": store.get_meta(conn, "built_at"),
             "source_ref": store.get_meta(conn, "source_ref"),
+            "corpus": store.get_meta(conn, "corpus") or "vulkan",
             "spirv_grammar_version": store.get_meta(conn, "spirv_grammar_version"),
             "db_path": DB_PATH,
         }

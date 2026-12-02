@@ -25,6 +25,7 @@ import os
 import re
 import sys
 
+from config import CORPUS, corpus_includes_component
 from store import (
     connect,
     init_schema,
@@ -68,6 +69,51 @@ def _extract_vuids(content: str) -> list[tuple[str, str]]:
         start = m.end()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(content)
         results.append((m.group(1).strip(), content[start:end].strip()))
+    return results
+
+
+# OpenXR extension metadata lives in the three "List of ... Extensions"
+# appendix pages (one big page each), one block per extension, opened by:
+#   **Name String**\n\n`XR_KHR_android_create_instance`\n\n**Extension Type**...
+_XR_NAME_STRING_RE = re.compile(r"\*\*Name String\*\*\n\n`(XR_[A-Za-z0-9_]+)`\n\n")
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+
+_XR_APPENDIX_STATUS = {
+    "list-of-deprecated-extensions": "deprecated",
+}
+
+
+def _plain(text: str | None) -> str | None:
+    """Markdown links -> their text (the relative targets are meaningless
+    outside the built site)."""
+    return _MD_LINK_RE.sub(r"\1", text).strip() if text else text
+
+
+def _extract_openxr_extensions(content: str, rel_path: str, page_url: str | None) -> list[dict]:
+    """One dict (upsert_extension kwargs) per extension block on an OpenXR
+    extension-list appendix page. Deprecated extensions carry
+    superseded_status="deprecated"."""
+    matches = list(_XR_NAME_STRING_RE.finditer(content))
+    status = _XR_APPENDIX_STATUS.get(os.path.splitext(os.path.basename(rel_path))[0])
+    results = []
+    for i, m in enumerate(matches):
+        end = matches[i + 1].start() if i + 1 < len(matches) else len(content)
+        fields = _parse_fields(content[m.end():end])
+        name = m.group(1)
+        results.append({
+            "name": name,
+            "rel_path": rel_path,
+            "url": f"{page_url}#{name}" if page_url else None,
+            "extension_type": fields.get("Extension Type"),
+            "extension_number": fields.get("Registered Extension Number"),
+            "revision": fields.get("Revision"),
+            "ratification_status": fields.get("Ratification Status"),
+            "dependencies": _plain(fields.get("Extension and Version Dependencies")),
+            "deprecation": None,
+            "api_interactions": None,
+            "spirv_dependencies": None,
+            "superseded_status": status,
+        })
     return results
 
 
@@ -297,6 +343,7 @@ def main() -> int:
 
     indexed = 0
     skipped = 0
+    excluded = 0
     vuid_count = 0
     extension_count = 0
     field_count = 0
@@ -323,10 +370,26 @@ def main() -> int:
                     "content": text.strip(),
                 }
 
+            # One combined_output feeds every corpus; each index keeps only
+            # its own components.
+            if not corpus_includes_component(parsed["component"]):
+                excluded += 1
+                continue
+
             upsert_page(conn, rel_path=rel_path, **parsed)
             indexed += 1
 
-            if parsed["component"] == "refpages":
+            if CORPUS == "openxr":
+                # The OpenXR spec has no refpage component: VUIDs sit in the
+                # spec chapters (same anchor format as Vulkan's), and
+                # extension metadata in the extension-list appendices.
+                for vuid, explanation in _extract_vuids(parsed["content"]):
+                    upsert_vuid(conn, vuid=vuid, rel_path=rel_path, url=parsed["url"], explanation=explanation)
+                    vuid_count += 1
+                for ext in _extract_openxr_extensions(parsed["content"], rel_path, parsed["url"]):
+                    upsert_extension(conn, **ext)
+                    extension_count += 1
+            elif parsed["component"] == "refpages":
                 for vuid, explanation in _extract_vuids(parsed["content"]):
                     upsert_vuid(conn, vuid=vuid, rel_path=rel_path, url=parsed["url"], explanation=explanation)
                     vuid_count += 1
@@ -366,13 +429,14 @@ def main() -> int:
 
         conn.commit()
         set_meta(conn, "built_at", datetime.datetime.now(datetime.timezone.utc).isoformat())
+        set_meta(conn, "corpus", CORPUS)
         if args.source_ref:
             set_meta(conn, "source_ref", args.source_ref)
 
     print(
-        f"[build_index] indexed {indexed} page(s) ({vuid_count} VUIDs, {extension_count} extensions, "
+        f"[build_index] corpus={CORPUS}: indexed {indexed} page(s) ({vuid_count} VUIDs, {extension_count} extensions, "
         f"{field_count} struct/enum fields, {format_class_count} format-class entries), "
-        f"skipped {skipped} empty file(s) -> {args.db}",
+        f"skipped {skipped} empty file(s), {excluded} page(s) outside the {CORPUS} corpus -> {args.db}",
         file=sys.stderr,
     )
     return 0

@@ -8,7 +8,7 @@ this complements.
 The target cloud project is deliberately not hardcoded here (or anywhere
 else in this repo) -- pass it explicitly, or set VULKAN_DOCS_MCP_PROJECT.
 
-Usage: python3 deploy_firewall.py --project <gcp-project-id>
+Usage: python3 deploy_firewall.py --project <gcp-project-id> [--corpus vulkan|openxr]
 """
 
 from __future__ import annotations
@@ -18,14 +18,20 @@ import os
 import subprocess
 import sys
 
-RULE_NAME = "vulkan-docs-mcp"
-PORT = 11500
+# Must match deploy_box.py's public ports.
+CORPORA = {
+    "vulkan": {"rule_name": "vulkan-docs-mcp", "port": 11500},
+    "openxr": {"rule_name": "openxr-docs-mcp", "port": 11501},
+}
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", default=os.environ.get("VULKAN_DOCS_MCP_PROJECT"))
+    parser.add_argument("--corpus", choices=sorted(CORPORA), default="vulkan")
     args = parser.parse_args()
+    RULE_NAME = CORPORA[args.corpus]["rule_name"]
+    PORT = CORPORA[args.corpus]["port"]
     if not args.project:
         print("Pass --project or set VULKAN_DOCS_MCP_PROJECT.", file=sys.stderr)
         return 1
