@@ -132,7 +132,7 @@ def main() -> int:
 
     print("== 4) systemd: fetch timer ==")
     write_root_file(
-        "/etc/systemd/system/{unit}-index-fetch.service",
+        f"/etc/systemd/system/{unit}-index-fetch.service",
         f"""[Unit]
 Description=Fetch the latest {title} docs MCP index
 
